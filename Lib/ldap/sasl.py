@@ -14,6 +14,8 @@ the examples of digest_md5 and gssapi.
 
 from __future__ import annotations
 
+from typing import Any
+
 from ldap.pkginfo import __version__  # noqa: F401
 
 
@@ -112,6 +114,13 @@ class SaslAuth:
         if isinstance(cb_result, str):
             return cb_result.encode('utf-8')
         return cb_result
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = self.__dict__.copy()
+        cb_value_dict = state.get('cb_value_dict')
+        if cb_value_dict:
+            state['cb_value_dict'] = {key: value for key, value in cb_value_dict.items() if key != CB_PASS}
+        return state
 
 
 sasl = SaslAuth  # for backwards compatibility

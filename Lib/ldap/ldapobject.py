@@ -53,6 +53,10 @@ class NO_UNIQUE_ENTRY(ldap.NO_SUCH_OBJECT):
     """
 
 
+class _ConnectionClosedError(ldap.LOCAL_ERROR, AttributeError):
+    """Raised when using an explicitly unbound ReconnectLDAPObject."""
+
+
 class SimpleLDAPObject:
     """
     This basic class wraps all methods of the underlying C API object.
@@ -1216,8 +1220,19 @@ class ReconnectLDAPObject(SimpleLDAPObject):
         '_trace_file',
         '_reconnect_lock',
         '_last_bind',
+        '_auth_state',
+        '_connection_closed',
+        '_in_reconnect',
     }
     _reconnect_exceptions = (ldap.SERVER_DOWN, ldap.UNAVAILABLE, ldap.CONNECT_ERROR, ldap.TIMEOUT)
+    _AUTH_ANONYMOUS = 'anonymous'
+    _AUTH_AUTHENTICATED = 'authenticated'
+    _bind_methods = (
+        SimpleLDAPObject.bind_s,
+        SimpleLDAPObject.simple_bind_s,
+        SimpleLDAPObject.sasl_interactive_bind_s,
+        SimpleLDAPObject.sasl_bind_s,
+    )
 
     def __init__(
         self,
@@ -1243,6 +1258,9 @@ class ReconnectLDAPObject(SimpleLDAPObject):
         self._uri = uri
         self._options: list[tuple[int, Any]] = []
         self._last_bind: tuple[Callable[..., Any] | str, tuple[Any, ...], dict[str, Any]] | None = None
+        self._auth_state = self._AUTH_ANONYMOUS
+        self._connection_closed = False
+        self._in_reconnect = False
         SimpleLDAPObject.__init__(
             self,
             uri,
@@ -1264,9 +1282,13 @@ class ReconnectLDAPObject(SimpleLDAPObject):
         state = {k: v for k, v in self.__dict__.items() if k not in self.__transient_attrs__}
         if self._last_bind is not None and not isinstance(self._last_bind[0], str):
             assert hasattr(self._last_bind[0], '__name__')
-            state['_last_bind'] = self._last_bind[0].__name__, self._last_bind[1], self._last_bind[2]
+            last_bind = self._last_bind[0].__name__, self._last_bind[1], self._last_bind[2]
         else:
-            state['_last_bind'] = None
+            last_bind = self._last_bind
+        if last_bind is not None and self._last_bind_has_sasl_secret(*last_bind):
+            # Never pickle SASL credentials. Reconnect with an anonymous bind instead.
+            last_bind = None
+        state['_last_bind'] = last_bind
         return state
 
     def __setstate__(self, d: dict[str, Any]) -> None:
@@ -1279,6 +1301,9 @@ class ReconnectLDAPObject(SimpleLDAPObject):
         self.__dict__.update(d)
         if self._last_bind is not None and isinstance(self._last_bind[0], str):
             self._last_bind = getattr(SimpleLDAPObject, self._last_bind[0]), self._last_bind[1], self._last_bind[2]
+        self._auth_state = self._auth_state_for_last_bind(self._last_bind)
+        self._connection_closed = False
+        self._in_reconnect = False
         self._ldap_object_lock = self._ldap_lock()
         self._reconnect_lock = ldap.LDAPLock(desc=f'reconnect lock within {self!r}')
         # XXX cannot pickle file, use default trace file
@@ -1293,6 +1318,55 @@ class ReconnectLDAPObject(SimpleLDAPObject):
     ) -> None:
         self._last_bind = (_method, args, kwargs)
 
+    @staticmethod
+    def _bind_arg(args: tuple[Any, ...], kwargs: dict[str, Any], index: int, name: str) -> Any:
+        if len(args) > index:
+            return args[index]
+        return kwargs.get(name)
+
+    @classmethod
+    def _last_bind_has_sasl_secret(
+        cls,
+        method: Callable[..., Any] | str,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> bool:
+        method_name = method if isinstance(method, str) else method.__name__
+        if method_name == 'sasl_bind_s':
+            return bool(cls._bind_arg(args, kwargs, 2, 'cred'))
+        if method_name == 'sasl_interactive_bind_s':
+            auth = cls._bind_arg(args, kwargs, 1, 'auth')
+            cb_value_dict = getattr(auth, 'cb_value_dict', None)
+            return bool(cb_value_dict and cb_value_dict.get(ldap.sasl.CB_PASS))
+        return False
+
+    @classmethod
+    def _bind_is_authenticated(
+        cls,
+        method: Callable[..., Any] | str,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> bool:
+        method_name = method if isinstance(method, str) else method.__name__
+        if method_name in ('bind_s', 'simple_bind_s'):
+            who = cls._bind_arg(args, kwargs, 0, 'who')
+            return bool(who)
+        return True
+
+    def _auth_state_for_last_bind(
+        self,
+        last_bind: tuple[Callable[..., Any] | str, tuple[Any, ...], dict[str, Any]] | None,
+    ) -> str:
+        if last_bind is None:
+            return self._AUTH_ANONYMOUS
+        if self._bind_is_authenticated(*last_bind):
+            return self._AUTH_AUTHENTICATED
+        return self._AUTH_ANONYMOUS
+
+    def _clear_auth(self) -> None:
+        self._last_bind = None
+        self._auth_state = self._AUTH_ANONYMOUS
+
     def _apply_last_bind(self) -> None:
         if self._last_bind is not None and callable(self._last_bind[0]):
             func, args, kwargs = self._last_bind
@@ -1300,6 +1374,18 @@ class ReconnectLDAPObject(SimpleLDAPObject):
         else:
             # Send explicit anon simple bind request to provoke ldap.SERVER_DOWN in method reconnect()
             SimpleLDAPObject.simple_bind_s(self, None, None)
+
+    def unbind_ext(
+        self,
+        serverctrls: list[RequestControl] | None = None,
+        clientctrls: list[RequestControl] | None = None,
+    ) -> int:
+        try:
+            return SimpleLDAPObject.unbind_ext(self, serverctrls, clientctrls)  # type: ignore[no-any-return]
+        finally:
+            if not self._in_reconnect:
+                self._clear_auth()
+                self._connection_closed = True
 
     def _restore_options(self) -> None:
         """Restore all recorded options"""
@@ -1318,6 +1404,7 @@ class ReconnectLDAPObject(SimpleLDAPObject):
         # Reconnect
         self._reconnect_lock.acquire()
         try:
+            self._in_reconnect = True
             if hasattr(self, '_l'):
                 if force:
                     SimpleLDAPObject.unbind_s(self)
@@ -1358,6 +1445,7 @@ class ReconnectLDAPObject(SimpleLDAPObject):
                     self._reconnects_done += 1
                     break
         finally:
+            self._in_reconnect = False
             self._reconnect_lock.release()
         return  # reconnect()
 
@@ -1367,6 +1455,8 @@ class ReconnectLDAPObject(SimpleLDAPObject):
         *args: Any,
         **kwargs: Any,
     ) -> Any:
+        if self._connection_closed and func not in self._bind_methods:
+            raise _ConnectionClosedError({'desc': 'LDAP connection is closed'})
         self.reconnect(self._uri, retry_max=self._retry_max, retry_delay=self._retry_delay, force=False)
         try:
             return func(self, *args, **kwargs)
@@ -1381,15 +1471,33 @@ class ReconnectLDAPObject(SimpleLDAPObject):
         return SimpleLDAPObject.set_option(self, option, invalue)
 
     # FIXME: The following method signatures could match the SimpleLDAPObject counterpart?
-    def bind_s(self, *args: Any, **kwargs: Any) -> Any:
-        res = self._apply_method_s(SimpleLDAPObject.bind_s, *args, **kwargs)
-        self._store_last_bind(SimpleLDAPObject.bind_s, *args, **kwargs)
+    def _bind(
+        self,
+        method: Callable[..., Any],
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        authenticated: bool,
+    ) -> Any:
+        was_closed = self._connection_closed
+        self._clear_auth()
+        try:
+            res = self._apply_method_s(method, *args, **kwargs)
+        except Exception:
+            self._clear_auth()
+            self._connection_closed = was_closed
+            raise
+        self._store_last_bind(method, *args, **kwargs)
+        self._auth_state = self._AUTH_AUTHENTICATED if authenticated else self._AUTH_ANONYMOUS
+        self._connection_closed = False
         return res
 
+    def bind_s(self, *args: Any, **kwargs: Any) -> Any:
+        who = self._bind_arg(args, kwargs, 0, 'who')
+        return self._bind(SimpleLDAPObject.bind_s, args, kwargs, bool(who))
+
     def simple_bind_s(self, *args: Any, **kwargs: Any) -> Any:
-        res = self._apply_method_s(SimpleLDAPObject.simple_bind_s, *args, **kwargs)
-        self._store_last_bind(SimpleLDAPObject.simple_bind_s, *args, **kwargs)
-        return res
+        who = self._bind_arg(args, kwargs, 0, 'who')
+        return self._bind(SimpleLDAPObject.simple_bind_s, args, kwargs, bool(who))
 
     def start_tls_s(self, *args: Any, **kwargs: Any) -> Any:
         res = self._apply_method_s(SimpleLDAPObject.start_tls_s, *args, **kwargs)
@@ -1400,14 +1508,10 @@ class ReconnectLDAPObject(SimpleLDAPObject):
         """
         sasl_interactive_bind_s(who, auth) -> None
         """
-        res = self._apply_method_s(SimpleLDAPObject.sasl_interactive_bind_s, *args, **kwargs)
-        self._store_last_bind(SimpleLDAPObject.sasl_interactive_bind_s, *args, **kwargs)
-        return res
+        return self._bind(SimpleLDAPObject.sasl_interactive_bind_s, args, kwargs, True)
 
     def sasl_bind_s(self, *args: Any, **kwargs: Any) -> Any:
-        res = self._apply_method_s(SimpleLDAPObject.sasl_bind_s, *args, **kwargs)
-        self._store_last_bind(SimpleLDAPObject.sasl_bind_s, *args, **kwargs)
-        return res
+        return self._bind(SimpleLDAPObject.sasl_bind_s, args, kwargs, True)
 
     def add_ext_s(self, *args: Any, **kwargs: Any) -> Any:
         return self._apply_method_s(SimpleLDAPObject.add_ext_s, *args, **kwargs)

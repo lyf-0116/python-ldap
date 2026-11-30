@@ -40,6 +40,10 @@ API changes:
 
 Fixes:
 
+* :class:`~ldap.ldapobject.ReconnectLDAPObject` no longer reuses stale
+  credentials after a failed bind or explicit :meth:`~ldap.ldapobject.LDAPObject.unbind_s`.
+  SASL passwords are also omitted when pickling :class:`ldap.sasl.SaslAuth` objects.
+
 * :class:`~ldap.controls.pwdpolicy.PasswordExpiredControl` finally returns reported
   status
 
