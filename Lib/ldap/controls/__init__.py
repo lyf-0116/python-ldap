@@ -135,6 +135,7 @@ def RequestControlTuples(
 def DecodeControlTuples(
     ldapControlTuples: list[tuple[str, bool, bytes]] | None,
     knownLDAPControls: dict[str, type[ResponseControl]] | None = None,
+    requestedControls: list[RequestControl] | None = None,
 ) -> list[ResponseControl]:
     """
     Returns list of readily decoded ResponseControl objects
@@ -146,23 +147,30 @@ def DecodeControlTuples(
         Dictionary mapping extended control's OID to ResponseControl class
         of response controls known by the application. If None
         ldap.controls.KNOWN_RESPONSE_CONTROLS is used here.
+    requestedControls
+        Request controls which the application sent with the operation.
+        A response control which cannot be decoded is only discarded
+        silently if it was not requested locally.
     """
     knownLDAPControls = knownLDAPControls or KNOWN_RESPONSE_CONTROLS
+    requestedControlTypes = {
+        getattr(control, 'controlType', control) for control in requestedControls or []
+    }
     result = []
     for controlType, criticality, encodedControlValue in ldapControlTuples or []:
         try:
             control = knownLDAPControls[controlType]()
         except KeyError:
-            if criticality:
+            if controlType in requestedControlTypes:
                 raise ldap.UNAVAILABLE_CRITICAL_EXTENSION(
-                    f'Received unexpected critical response control with controlType {controlType!r}'
+                    f'Unable to decode requested response control with controlType {controlType!r}'
                 )
         else:
             control.controlType, control.criticality = controlType, criticality
             try:
                 control.decodeControlValue(encodedControlValue)
             except PyAsn1Error:
-                if criticality:
+                if controlType in requestedControlTypes:
                     raise
             else:
                 result.append(control)

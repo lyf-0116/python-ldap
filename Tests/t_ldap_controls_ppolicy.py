@@ -10,6 +10,7 @@ from ldap.controls import ppolicy
 
 PP_GRACEAUTH = b'0\x84\x00\x00\x00\t\xa0\x84\x00\x00\x00\x03\x81\x01\x02'
 PP_TIMEBEFORE = b'0\x84\x00\x00\x00\t\xa0\x84\x00\x00\x00\x03\x80\x012'
+PP_UNKNOWN_ERROR = b'0\x03\x81\x01\n'
 
 
 class TestControlsPPolicy(unittest.TestCase):
@@ -27,6 +28,11 @@ class TestControlsPPolicy(unittest.TestCase):
         pp = ppolicy.PasswordPolicyControl()
         pp.decodeControlValue(PP_TIMEBEFORE)
         self.assertPPolicy(pp, timeBeforeExpiration=50)
+
+    def test_ppolicy_unknown_error(self):
+        pp = ppolicy.PasswordPolicyControl()
+        pp.decodeControlValue(PP_UNKNOWN_ERROR)
+        self.assertPPolicy(pp, error=10)
 
 
 if __name__ == '__main__':

@@ -318,7 +318,9 @@ class SimpleLDAPObject:
         simple_bind_s([who=''[,cred=''[,serverctrls=None[,clientctrls=None]]]]) -> 4-tuple
         """
         msgid = self.simple_bind(who, cred, serverctrls, clientctrls)
-        resp_type, resp_data, resp_msgid, resp_ctrls = self.result3(msgid, all=1, timeout=self.timeout)
+        resp_type, resp_data, resp_msgid, resp_ctrls = self.result3(
+            msgid, all=1, timeout=self.timeout, requested_controls=serverctrls
+        )
         return resp_type, resp_data, resp_msgid, resp_ctrls
 
     def bind(
@@ -338,12 +340,13 @@ class SimpleLDAPObject:
         who: str,
         cred: str,
         method: int = ldap.AUTH_SIMPLE,
-    ) -> None:
+    ) -> tuple[Any, Any, Any, Any]:
         """
-        bind_s(who, cred, method) -> None
+        bind_s(who, cred, method) -> 4-tuple
         """
         msgid = self.bind(who, cred, method)
-        self.result(msgid, all=1, timeout=self.timeout)
+        resp_type, resp_data, resp_msgid, resp_ctrls = self.result3(msgid, all=1, timeout=self.timeout)
+        return resp_type, resp_data, resp_msgid, resp_ctrls
 
     def sasl_interactive_bind_s(
         self,
@@ -818,9 +821,17 @@ class SimpleLDAPObject:
         all: int = 1,
         timeout: float | None = None,
         resp_ctrl_classes: dict[str, type[ResponseControl]] | None = None,
+        requested_controls: list[RequestControl] | None = None,
     ) -> tuple[int | None, Any | None, int | None, list[ResponseControl] | None]:
         resp_type, resp_data, resp_msgid, decoded_resp_ctrls, _retoid, _retval = self.result4(
-            msgid, all, timeout, add_ctrls=0, add_intermediates=0, add_extop=0, resp_ctrl_classes=resp_ctrl_classes
+            msgid,
+            all,
+            timeout,
+            add_ctrls=0,
+            add_intermediates=0,
+            add_extop=0,
+            resp_ctrl_classes=resp_ctrl_classes,
+            requested_controls=requested_controls,
         )
         return resp_type, resp_data, resp_msgid, decoded_resp_ctrls
 
@@ -833,6 +844,7 @@ class SimpleLDAPObject:
         add_intermediates: int = 0,
         add_extop: int = 0,
         resp_ctrl_classes: dict[str, type[ResponseControl]] | None = None,
+        requested_controls: list[RequestControl] | None = None,
     ) -> tuple[int | None, Any | None, int | None, list[ResponseControl] | None, Any | None, Any | None]:
         if timeout is None:
             timeout = self.timeout
@@ -846,8 +858,11 @@ class SimpleLDAPObject:
             else:
                 resp_type, resp_data, resp_msgid, resp_ctrls, resp_name, resp_value = ldap_result
             if add_ctrls:
-                resp_data = [(t, r, DecodeControlTuples(c, resp_ctrl_classes)) for t, r, c in resp_data]
-        decoded_resp_ctrls = DecodeControlTuples(resp_ctrls, resp_ctrl_classes)
+                resp_data = [
+                    (t, r, DecodeControlTuples(c, resp_ctrl_classes, requested_controls))
+                    for t, r, c in resp_data
+                ]
+        decoded_resp_ctrls = DecodeControlTuples(resp_ctrls, resp_ctrl_classes, requested_controls)
         return resp_type, resp_data, resp_msgid, decoded_resp_ctrls, resp_name, resp_value
 
     def search_ext(

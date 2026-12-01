@@ -11,7 +11,7 @@ from __future__ import annotations
 __all__ = ['PasswordPolicyControl']
 
 from pyasn1.codec.der import decoder
-from pyasn1.type import constraint, namedtype, namedval, tag, univ
+from pyasn1.type import namedtype, namedval, tag, univ
 
 from ldap.controls import KNOWN_RESPONSE_CONTROLS, ResponseControl, ValueLessRequestControl
 
@@ -46,7 +46,6 @@ class PasswordPolicyError(univ.Enumerated):
         ('passwordInHistory', 8),
         ('passwordTooLong', 9),
     )
-    subtypeSpec = univ.Enumerated.subtypeSpec + constraint.SingleValueConstraint(0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
 
 
 class PasswordPolicyResponseValue(univ.Sequence):

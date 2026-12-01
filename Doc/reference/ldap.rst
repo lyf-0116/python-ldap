@@ -966,7 +966,9 @@ and wait for and return with the server's result, or with
 
 .. py:method:: LDAPObject.bind(who, cred, method) -> int
 
-.. py:method:: LDAPObject.bind_s(who, cred, method) -> None
+.. py:method:: LDAPObject.bind_s(who, cred, method) -> 4-tuple
+
+   Performs a simple bind and returns the decoded response controls.
 
 .. py:method:: LDAPObject.cancel( cancelid, [, serverctrls=None [, clientctrls=None]]) -> None
 
@@ -1231,12 +1233,12 @@ and wait for and return with the server's result, or with
    threads which invoked a particular LDAP operation.
 
 
-.. py:method:: LDAPObject.result3([msgid=RES_ANY [, all=1 [, timeout=None]]]) -> 4-tuple
+.. py:method:: LDAPObject.result3([msgid=RES_ANY [, all=1 [, timeout=None [, resp_ctrl_classes=None [, requested_controls=None]]]]]) -> 4-tuple
 
    This method behaves almost exactly like :py:meth:`result2()`. But it
    returns an extra item in the tuple, the decoded server controls.
 
-.. py:method:: LDAPObject.result4([msgid=RES_ANY [, all=1 [, timeout=None [, add_ctrls=0 [, add_intermediates=0 [, add_extop=0 [, resp_ctrl_classes=None]]]]]]]) -> 6-tuple
+.. py:method:: LDAPObject.result4([msgid=RES_ANY [, all=1 [, timeout=None [, add_ctrls=0 [, add_intermediates=0 [, add_extop=0 [, resp_ctrl_classes=None [, requested_controls=None]]]]]]]]) -> 6-tuple
 
    This method behaves almost exactly like :py:meth:`result3()`. But it
    returns an extra items in the tuple, the decoded results of an extended response.
@@ -1258,6 +1260,10 @@ and wait for and return with the server's result, or with
    application. So the response control value will be automatically decoded.
    If :py:const:`None` the global dictionary :py:data:`ldap.controls.KNOWN_RESPONSE_CONTROLS`
    is used instead.
+
+   *requested_controls* is a list of request controls which were sent with the
+   operation. It is used to decide whether a response control that cannot be
+   decoded may be discarded silently or must raise an exception.
 
 .. py:method:: LDAPObject.sasl_interactive_bind_s(who, auth[, serverctrls=None [, clientctrls=None [, sasl_flags=ldap.SASL_QUIET]]]) -> None
 
